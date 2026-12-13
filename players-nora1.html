@@ -113,7 +113,7 @@ function computeRace(R1, R2, lenPct) {
 const FONT = "system-ui,-apple-system,'Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif";
 // このアプリ自身のバージョン。GitHub Pagesへ新しいファイルを配置したら、この数字も上げておく
 // （UpdateBannerが自分のURLを定期的に取りに行き、この値の差分で新しいバージョンの公開を検知する）
-const APP_VERSION = "1.040";
+const APP_VERSION = "1.041";
 const BUILD_TIME = "2026-09-22 ラック終了時、球ゾーンに大きなポップアップを表示（次のブレイク→このラックのスコア→ヒル/勝ちまでの数字またはヒルヒル案内→戻る/次のラックへ、の順）";
 
 
@@ -1137,30 +1137,34 @@ function parseBanners(raw) {
     const arr = String(raw == null ? "" : raw).split("\n").map(stripPaw).filter(Boolean);
     return arr.length ? arr : DEFAULT_BANNERS;
 }
-/* 一定時間ごとに別の文言へ入れ替える */
+/* 全端末で同じ行を出す：時刻の区切り（時間枠）の番号から行を決める。
+   端末の時計のずれは Firebase のサーバー時刻との差で補正する。乱数は使わない */
+let bannerClockOffset = 0;
+function bannerIndexFor(slot, len) {
+    if (len <= 1) return 0;
+    const h = (n) => { let x = (n ^ 0x9e3779b9) >>> 0; x = Math.imul(x ^ (x >>> 16), 0x85ebca6b) >>> 0; x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35) >>> 0; return (x ^ (x >>> 16)) >>> 0; };
+    let prev = -1;
+    // 30枠前から順にたどる（開始点が同じなので、どの端末でも同じ結果になる）。直前と同じ行は避ける
+    for (let s = slot - 30; s <= slot; s++) {
+        let i = h(s) % len;
+        if (i === prev) i = (i + 1) % len;
+        prev = i;
+    }
+    return prev;
+}
 function useBanner(intervalMs) {
+    const period = intervalMs || 15000;
     const [list, setList] = useState(DEFAULT_BANNERS);
-    const [idx, setIdx] = useState(() => Math.floor(Math.random() * DEFAULT_BANNERS.length));
+    const [slot, setSlot] = useState(() => Math.floor((Date.now() + bannerClockOffset) / period));
     useEffect(() => {
+        const offRef = db.ref(".info/serverTimeOffset");
+        const offH = offRef.on("value", (s) => { bannerClockOffset = Number(s.val()) || 0; });
         const ref = db.ref("config/banners");
-        const handler = ref.on("value", (snap) => {
-            const arr = parseBanners(snap.val());
-            setList(arr);
-            setIdx(Math.floor(Math.random() * arr.length));
-        });
-        return () => ref.off("value", handler);
-    }, []);
-    useEffect(() => {
-        if (list.length < 2)
-            return;
-        // 毎回リスト全体からランダムで選ぶ。ただし直前と同じものは避ける
-        const iv = setInterval(() => setIdx((n) => {
-            const r = Math.floor(Math.random() * (list.length - 1));
-            return r >= n ? r + 1 : r;
-        }), intervalMs || 15000);
-        return () => clearInterval(iv);
-    }, [list, intervalMs]);
-    return list[idx % list.length] || "";
+        const h = ref.on("value", (snap) => setList(parseBanners(snap.val())));
+        const iv = setInterval(() => setSlot(Math.floor((Date.now() + bannerClockOffset) / period)), 1000);
+        return () => { offRef.off("value", offH); ref.off("value", h); clearInterval(iv); };
+    }, [period]);
+    return list[bannerIndexFor(slot, list.length)] || "";
 }
 /* バナーを閉じる仕組み。うるさいと感じた人が✖️で消せるようにする。
    画面を読み込み直すとまた出る（設定として残さない）。
