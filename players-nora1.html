@@ -775,9 +775,7 @@ function TimelineSlotCard({ m, st: stRaw, mine, onPick, blockedBy }) {
     const rt = m.raceTo || [0, 0];
     const w = st === "done" ? matchWinnerIndex(m) : null;
     const style = st === "done"
-        ? (m.bothLose
-            ? { bg: "#fff", border: C.line, badgeBg: C.hillBg, badgeCol: C.hill, badge: "時間切れ" }
-            : { bg: "#fff", border: C.line, badgeBg: C.zone, badgeCol: C.sub, badge: "試合終了" })
+        ? { bg: "#fff", border: C.line, badgeBg: C.zone, badgeCol: C.sub, badge: "試合終了" }
         : st === "live"
             ? { bg: C.lightBlue, border: C.blue, badgeBg: C.blue, badgeCol: "#fff", badge: "試合中" }
             : st === "call"
@@ -1530,7 +1528,7 @@ function TablesTab() {
     const [config, setConfig] = useState({});
     useEffect(() => subscribeAllMatches((m) => { setMatches(m || {}); setErr(null); }, (e) => setErr(e)), []);
     useEffect(() => subscribeConfig(setConfig), []);
-    const timeLimitEnabled = config.timeLimitEnabled === "true" || config.timeLimitEnabled === true;
+    const timeLimitEnabled = false; // 時間制限は廃止
     const queues = [1, 2, 3].map((t) => getQueueForTable(matches, t));
     const display = [1, 2, 3].map((t) => pickDisplayMatch(matches, t));
     // 「次の試合」＝今表示している試合の1つ後ろ。ただし直前の試合が終わってバンキング中の間は
@@ -1865,8 +1863,8 @@ function ScheduleTab({ onPick }) {
                     bottomColor = C.sub;
                 }
                 else {
-                    bottomText = r.m.bothLose ? "時間切れ" : iWon ? "勝ち" : "負け";
-                    bottomColor = r.m.bothLose ? C.hill : iWon ? C.win : C.sub;
+                    bottomText = iWon ? "勝ち" : "負け";
+                    bottomColor = iWon ? C.win : C.sub;
                     rightText = `${tot[meIdx]} - ${tot[1 - meIdx]}`;
                 }
             }
@@ -2090,7 +2088,7 @@ function MatchScreen({ setupInfo, onExit }) {
     useEffect(() => subscribeConfig(setConfig), []);
     // 時間制限を設けるかどうかは運営（B1）が大会中いつでも切り替えられる共有設定。
     // デフォルトはOFF（ファーゴレートのボールハンデで進行調整するため）
-    const timeLimitEnabled = config.timeLimitEnabled === "true" || config.timeLimitEnabled === true;
+    const timeLimitEnabled = false; // 時間制限は廃止
     useEffect(() => {
         const iv = setInterval(() => setNowTs(Date.now()), 1000);
         return () => clearInterval(iv);
