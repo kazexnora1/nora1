@@ -134,7 +134,7 @@ function computeRace(R1, R2, lenPct) {
 
 const FONT = "system-ui,-apple-system,'Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif";
 // 更新のたびに0.001ずつ増やす。設定タブの一番下に表示
-const APP_VERSION = "1.318";
+const APP_VERSION = "1.320";
 const BUILD_TIME = "2026-10-04 テーブル移動時に raceTo（目標点）が失われるバグを修正箇所を、B2と同じ「場所ごとに個別で読む」方式へ全面的に変更（参加者リスト・タイムライン・プレイヤータブ・PC戦績タブ・接続確認、計5箇所）。ルート直下だけ権限が違う設定でも影響を受けないようにした";
 
 
@@ -2058,9 +2058,7 @@ function TimelineSlotCard({
   const style = !m
     ? { bg: C.zone, border: C.line, badgeBg: "transparent", badgeCol: C.sub, badge: "空き" }
     : st === "done"
-      ? (m.bothLose
-          ? { bg: "#fff", border: C.line, badgeBg: C.hillBg, badgeCol: C.hill, badge: "時間切れ" }
-          : { bg: "#fff", border: C.line, badgeBg: C.zone, badgeCol: C.sub, badge: "試合終了" })
+      ? { bg: "#fff", border: C.line, badgeBg: C.zone, badgeCol: C.sub, badge: "試合終了" }
       : st === "live"
       ? { bg: C.lightBlue, border: C.blue, badgeBg: C.blue, badgeCol: "#fff", badge: "試合中" }
       : st === "call"
@@ -2361,9 +2359,6 @@ function TimelineSlotCard({
                 <div style={{ fontSize: 13.5, color: C.sub, textAlign: "center", marginBottom: 2 }}>結果を選ぶと、その時点で試合終了になります</div>
                 <button onClick={() => finishAs(0, false)} disabled={saving} style={{ ...menuBtn, borderColor: C.blue, color: C.blue }}>🏆 {names[0]} の勝ちで終了</button>
                 <button onClick={() => finishAs(1, false)} disabled={saving} style={{ ...menuBtn, borderColor: C.red, color: C.red }}>🏆 {names[1]} の勝ちで終了</button>
-                {loadSettings().timeLimitEnabled === true && (
-                  <button onClick={() => finishAs(null, true)} disabled={saving} style={{ ...menuBtn, borderColor: C.hill, color: C.hill }}>⏱ 時間切れで終了（両者とも届かず）</button>
-                )}
                 <button onClick={() => setMenu("edit")} style={{ ...menuBtn, background: C.zone, fontWeight: 700 }}>もどる</button>
               </div>
             )}
@@ -2856,9 +2851,6 @@ function PcMatchCard({ m, st }) {
         ))}
       </div>
 
-      {st === "done" && m.bothLose && (
-        <div style={{ position: "absolute", bottom: 2, right: 8, fontSize: 10.5, fontWeight: 800, color: C.hill, whiteSpace: "nowrap" }}>時間切れ</div>
-      )}
     </div>
   );
 }
@@ -4066,7 +4058,7 @@ function SettingsTab({ roster, setRoster, onRefresh, loaded, loadError, deviceMo
   const updateSpec = (patch) => setSpec(saveSpec({ ...spec, ...patch }));
   const [pairMatch, setPairMatch] = useState(() => loadSettings().pairMatch === true);
   const togglePairMatch = () => { const next = !pairMatch; setPairMatch(next); saveSettings({ pairMatch: next }); };
-  const [timeLimitEnabled, setTimeLimitEnabled] = useState(() => loadSettings().timeLimitEnabled === true);
+  const timeLimitEnabled = false; // 時間制限は廃止（設定から削除）
   // 試合の骨組み：予選の組み方（排他）と決勝の進出方式
   const [prelimMode, setPrelimMode] = useState(() => loadPrelimMode());
   const [finalMode, setFinalMode] = useState(() => loadFinalMode());
@@ -4130,32 +4122,6 @@ function SettingsTab({ roster, setRoster, onRefresh, loaded, loadError, deviceMo
     setRefereeEnabled(next);
     saveSettings({ refereeEnabled: next });
   };
-  // 時間制限：デフォルトはOFF（ファーゴレート・JPAスキルのハンデで進行調整するため）。
-  // 大会中いつでも切り替えでき、B2側にはFirebase共有設定として即時反映される。
-  // OFFにする時だけは、今まさに進行中の試合からも時間制限（deadline・一時停止状態）をその場で外す
-  // （ONにする時は逆に、進行中の試合には手を付けず、以後新しく先攻を選ぶ試合からだけ適用される）。
-  // B2は「自分より新しいversionでない限り、外からの変更を取り込まない」という仕組みでスコアラーの
-  // 入力を保護しているため、ここでも version を大きく進めて、今まさに開いている画面にも確実に効かせる
-  const toggleTimeLimitEnabled = async () => {
-    const next = !timeLimitEnabled;
-    setTimeLimitEnabled(next);
-    saveSettings({ timeLimitEnabled: next });
-    if (!next) {
-      try {
-        const matches = (await dbGet("matches")) || {};
-        const updates = {};
-        Object.entries(matches).forEach(([id, m]) => {
-          if (m && m.startedAt && !m.finishedAt && (m.deadline != null || m.pauseStart != null)) {
-            updates[id + "/deadline"] = null;
-            updates[id + "/pauseStart"] = null;
-            updates[id + "/version"] = (m.version || 1) + 1000000;
-          }
-        });
-        if (Object.keys(updates).length > 0) await dbUpdate("matches", updates);
-      } catch {}
-    }
-  };
-
   return (
     <div>
       {/* 表示モードだけは常に出しておく。どの画面で使うかを決める入口なので */}
@@ -4287,27 +4253,6 @@ function SettingsTab({ roster, setRoster, onRefresh, loaded, loadError, deviceMo
           <FoldHead n="4" title="その他の設定" sub="大会名・配信・時間制限など" summary={tournamentName ? `大会名：${tournamentName}` : "大会名などを入れる"} open={foldS.s4} onToggle={() => toggleFold("s4")} />
 
           {foldS.s4 && (<>
-          <div style={{ background: timeLimitEnabled ? C.lightBlue : C.zone, border: `1.5px solid ${timeLimitEnabled ? C.blue : C.line}`, borderRadius: 12, padding: "12px 14px", marginBottom: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-              <div>
-                <div style={{ fontSize: 15, fontWeight: 800, color: C.ink }}>⏱ 時間制限を設ける</div>
-                <div style={{ fontSize: 13.5, color: "#3F4A55", marginTop: 2, lineHeight: 1.7 }}>
-                  デフォルトはOFF（ファーゴレート・JPAスキルのハンデで進行調整するため）。進行が大きく遅れた時だけ、ここでONにすると以後スコアラー画面に時間制限が反映されます
-                </div>
-              </div>
-              <button onClick={toggleTimeLimitEnabled} style={{
-                background: timeLimitEnabled ? C.blue : C.line, color: timeLimitEnabled ? "#fff" : C.sub,
-                border: "none", borderRadius: 20, padding: "8px 16px", fontSize: 13, fontWeight: 800,
-                cursor: "pointer", fontFamily: FONT, flexShrink: 0, marginLeft: 10,
-              }}>
-                {timeLimitEnabled ? "ON" : "OFF"}
-              </button>
-            </div>
-            <div style={{ ...HELP, marginTop: 8 }}>
-              ONにした時点で進行中の試合は変わりません。以後、新しく先攻を選んだ試合から時間制限が始まります（持ち時間は「予選を組む」の時間設定に従います）。
-              OFFにした時は逆に、今まさに進行中の試合も含めてその場で時間制限が外れます。
-            </div>
-          </div>
 
           <div style={{ fontSize: 16, fontWeight: 800, color: C.ink, marginBottom: 7 }}>大会名</div>
           <input value={tournamentName} onChange={(e) => updateTournamentName(e.target.value.slice(0, 40))}
@@ -7112,6 +7057,7 @@ function LiveTablePanel({ tableNum, m }) {
     if (m.phase === "banking") {
       return showPreLabel ? <span style={{ fontSize: 14.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" }}>⏰ 持ち時間 {m.matchMinutes || 30}分</span> : null;
     }
+    return null; // 時間制限は廃止（残り時間は表示しない）
     if (!m.deadline) return null;
     const left = m.deadline - (m.finishedAt || nowTs);
     if (left <= 0) return <span style={{ fontSize: 15, fontWeight: 900, color: C.minus, whiteSpace: "nowrap" }}>⏰ 時間切れ</span>;
@@ -7236,7 +7182,7 @@ function LiveTablePanel({ tableNum, m }) {
         {histJsx}
         {card(1)}
       </div>
-      {bothLose ? (
+      {false ? (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 16.5, fontWeight: 900, color: "#fff", background: C.hill, borderRadius: 8, padding: "3px 0" }}>時間切れ</div>
       ) : winner != null ? (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 16.5, fontWeight: 900, color: "#fff", background: C.win, borderRadius: 8, padding: "3px 0" }}>🏆 {names[winner]} 勝利</div>
