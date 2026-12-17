@@ -39,7 +39,6 @@
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
-<script crossorigin="anonymous" src="https://cdnjs.cloudflare.com/ajax/libs/canvas-confetti/1.9.2/confetti.browser.min.js"></script>
 <script crossorigin="anonymous" src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
 </head>
 <body>
@@ -113,7 +112,7 @@ function computeRace(R1, R2, lenPct) {
 const FONT = "system-ui,-apple-system,'Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif";
 // このアプリ自身のバージョン。GitHub Pagesへ新しいファイルを配置したら、この数字も上げておく
 // （UpdateBannerが自分のURLを定期的に取りに行き、この値の差分で新しいバージョンの公開を検知する）
-const APP_VERSION = "1.041";
+const APP_VERSION = "1.042";
 const BUILD_TIME = "2026-09-22 ラック終了時、球ゾーンに大きなポップアップを表示（次のブレイク→このラックのスコア→ヒル/勝ちまでの数字またはヒルヒル案内→戻る/次のラックへ、の順）";
 
 
@@ -246,15 +245,6 @@ function makeRuleset(spec) {
 /* 試合レコードやスコアラー起動情報を渡すと、その試合のルールセットを返す */
 const getRuleset = (src) => makeRuleset(specOf(src));
 const ballCountOf = (src) => (RULE_GAMES[specOf(src).game] || RULE_GAMES["9"]).balls;
-/* 紙吹雪。ライブラリが読み込めていない時（オフラインなど）は静かに何もしない */
-function fireConfetti(big) {
-    if (typeof window.confetti !== "function")
-        return;
-    window.confetti({ particleCount: big ? 140 : 90, spread: big ? 100 : 80, origin: { y: 0.4 }, zIndex: 4000 });
-    if (big) {
-        setTimeout(() => window.confetti({ particleCount: 80, spread: 120, origin: { y: 0.3 }, zIndex: 4000 }), 200);
-    }
-}
 /* ========= 共有バックエンド：Firebase Realtime Database =========
    ↓ B1・B3 とまったく同じ値を貼ってください */
 const FIREBASE_CONFIG = {
@@ -343,21 +333,6 @@ function subscribeMatch(matchId, onValue, onError) {
     const handler = ref.on("value", (snap) => onValue(normalizeMatch(snap.val())), (e) => onError && onError(e && e.message ? e.message : String(e)));
     return () => ref.off("value", handler);
 }
-/* 試合の持ち時間（分）。対戦データに matchMinutes があればそれを優先（B1側で調整可能） */
-const DEFAULT_MATCH_MINUTES = 30;
-/* 動作確認用：URLに &sec=15 を付けると、その試合の持ち時間を15秒にする。
-   時間切れ・最終ラック・両者負けの挙動を数十秒で通しで確認するためのもの。
-   本番ではURLに付けなければ従来どおり（分）で動く */
-const TEST_SEC = (() => {
-    const v = parseInt(new URLSearchParams(window.location.search).get("sec"), 10);
-    return v > 0 ? v : 0;
-})();
-/* この試合の持ち時間（ミリ秒） */
-function matchDurationMs(s) {
-    if (TEST_SEC)
-        return TEST_SEC * 1000;
-    return ((s && s.matchMinutes) || DEFAULT_MATCH_MINUTES) * 60000;
-}
 const initialMatchState = (rt1, rt2, names, table, ballCount) => ({
     version: 1,
     phase: "banking", // banking | play | done | finished
@@ -371,8 +346,8 @@ const initialMatchState = (rt1, rt2, names, table, ballCount) => ({
     names,
     table,
     startedAt: null, // スコアラーがバンキング勝者を選び、試合が実際に始まった時刻
-    deadline: null, // タイマー開始時に確定させる「時間切れ時刻」（絶対時刻）。以後はこれを基準に逆算する
-    pauseStart: null, // 一時停止を始めた時刻。null なら停止していない。再開時にこの分だけ deadline を後ろへずらす
+    deadline: null, // 旧データ互換のため残す（現在は使わない）
+    pauseStart: null, // 旧データ互換のため残す（現在は使わない）
     finishedAt: null, // 決着した時刻
     elapsedMs: null, // 所要時間（ミリ秒）
     winner: null,
@@ -1304,13 +1279,11 @@ function rateOfPlayer(m, i) {
    進行中のラックは黄色の行で出し、点数が入ると5秒だけ点滅させる（他卓を横目で見ても気づけるように）。
    古いラックは直近5件を残して畳む（タップで開閉） */
 const SHOW_RACKS = 5;
-function LiveTablePanel({ tableNum, m, timeLimitEnabled }) {
-    const [nowTs, setNowTs] = useState(Date.now());
+function LiveTablePanel({ tableNum, m }) {
     const [openHist, setOpenHist] = useState(false);
     const [flashing, setFlashing] = useState(false);
     const lastLiveRef = useRef(null);
     const flashTimerRef = useRef(null);
-    useEffect(() => { const iv = setInterval(() => setNowTs(Date.now()), 1000); return () => clearInterval(iv); }, []);
     const balls = (m && m.balls) || [];
     const liveRuleset = getRuleset(m);
     const live = [liveRuleset.calcLive(balls, "p1"), liveRuleset.calcLive(balls, "p2")];
@@ -1393,33 +1366,11 @@ function LiveTablePanel({ tableNum, m, timeLimitEnabled }) {
         const toHill = rem - ruleset.hillThreshold;
         return toHill > 0 ? { t: `あと${toHill}でヒル` } : { t: `あと${rem}で勝ち` };
     };
-    // 残り時間。deadline（絶対時刻）から逆算し、決着したらその時点で止める。時間制限が無効な大会では表示しない
-    const clockJsx = (() => {
-        if (!timeLimitEnabled)
-            return null;
-        if (m.pending)
-            return React.createElement("span", { style: { fontSize: 13.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" } },
-                "\u23F0 ",
-                m.matchMinutes || 30,
-                "\u5206");
-        if (m.phase === "banking") {
-            return React.createElement("span", { style: { fontSize: 13.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" } },
-                "\u23F0 \u6301\u3061\u6642\u9593 ",
-                m.matchMinutes || 30,
-                "\u5206");
-        }
-        if (!m.deadline)
-            return null;
-        const left = m.deadline - (m.finishedAt || nowTs);
-        if (left <= 0)
-            return React.createElement("span", { style: { fontSize: 14, fontWeight: 900, color: C.minus, whiteSpace: "nowrap" } }, "\u23F0 \u6642\u9593\u5207\u308C");
-        const sec = Math.floor(left / 1000);
-        const txt = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-        const col = finished ? C.sub : left < 5 * 60 * 1000 ? C.hill : C.ink;
-        return React.createElement("span", { style: { fontSize: 14, fontWeight: 900, color: col, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" } },
-            "\u23F0 ",
-            txt);
-    })();
+    // 持ち時間は所要時間の目安としてだけ出す（時間制限はない）
+    const clockJsx = specOf(m).scoring === "jcl" ? React.createElement("span", { style: { fontSize: 13.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" } },
+        m.phase === "banking" ? "\u23F0 \u6301\u3061\u6642\u9593 " : "\u23F0 ",
+        m.matchMinutes || 30,
+        "\u5206") : null;
     const stateTxt = m.pending ? "勝者待ち" : m.phase === "banking" ? "バンキング中" : finished ? "試合終了" : "";
     const card = (i) => {
         const pc = i === 0 ? C.blue : C.red;
@@ -1500,7 +1451,7 @@ function LiveTablePanel({ tableNum, m, timeLimitEnabled }) {
             card(0),
             histJsx,
             card(1)),
-        bothLose ? (React.createElement("div", { style: { marginTop: 8, textAlign: "center", fontSize: 15, fontWeight: 900, color: "#fff", background: C.hill, borderRadius: 8, padding: "3px 0" } }, "\u6642\u9593\u5207\u308C")) : winner != null ? (React.createElement("div", { style: { marginTop: 8, textAlign: "center", fontSize: 15, fontWeight: 900, color: "#fff", background: C.win, borderRadius: 8, padding: "3px 0" } },
+        bothLose ? (React.createElement("div", { style: { marginTop: 8, textAlign: "center", fontSize: 15, fontWeight: 900, color: "#fff", background: C.hill, borderRadius: 8, padding: "3px 0" } }, "\u8a66\u5408\u7d42\u4e86")) : winner != null ? (React.createElement("div", { style: { marginTop: 8, textAlign: "center", fontSize: 15, fontWeight: 900, color: "#fff", background: C.win, borderRadius: 8, padding: "3px 0" } },
             "\uD83C\uDFC6 ",
             names[winner],
             " \u52DD\u5229")) : null));
@@ -1528,7 +1479,6 @@ function TablesTab() {
     const [config, setConfig] = useState({});
     useEffect(() => subscribeAllMatches((m) => { setMatches(m || {}); setErr(null); }, (e) => setErr(e)), []);
     useEffect(() => subscribeConfig(setConfig), []);
-    const timeLimitEnabled = false; // 時間制限は廃止
     const queues = [1, 2, 3].map((t) => getQueueForTable(matches, t));
     const display = [1, 2, 3].map((t) => pickDisplayMatch(matches, t));
     // 「次の試合」＝今表示している試合の1つ後ろ。ただし直前の試合が終わってバンキング中の間は
@@ -1550,7 +1500,7 @@ function TablesTab() {
     }, [matches]);
     return (React.createElement("div", { style: { padding: "16px 12px 32px", fontFamily: FONT } },
         React.createElement(RivalBanner, { teamNames: rivalTeamNames }),
-        [0, 1, 2].map((i) => (React.createElement(LiveTablePanel, { key: i, tableNum: i + 1, m: display[i], timeLimitEnabled: timeLimitEnabled }))),
+        [0, 1, 2].map((i) => (React.createElement(LiveTablePanel, { key: i, tableNum: i + 1, m: display[i] }))),
         React.createElement(NextList, { matches: nextMatches }),
         err && React.createElement("div", { style: { textAlign: "center", fontSize: 13, color: C.minus, marginTop: 12 } },
             "\u540C\u671F\u30A8\u30E9\u30FC: ",
@@ -1649,13 +1599,13 @@ function TablePanel({ tableNum, m }) {
                         React.createElement("span", { style: { fontSize: "0.42em", color: DC.sub } },
                             "/",
                             raceTo[i]))),
-                React.createElement("div", { style: { minHeight: 22, display: "flex", alignItems: "center", justifyContent: "center" } }, bothLose ? (React.createElement("span", { style: { background: DC.hill, color: "#fff", borderRadius: 7, padding: "1px 10px", fontSize: 12, fontWeight: 900, whiteSpace: "nowrap" } }, "\u6642\u9593\u5207\u308C")) : hi ? (React.createElement("span", { style: { background: pc, color: "#fff", borderRadius: 7, padding: "1px 10px", fontSize: 12, fontWeight: 900, whiteSpace: "nowrap" } }, hi.value != null ? `${hi.label} ${hi.value}` : hi.label)) : null),
+                React.createElement("div", { style: { minHeight: 22, display: "flex", alignItems: "center", justifyContent: "center" } }, bothLose ? (React.createElement("span", { style: { background: DC.hill, color: "#fff", borderRadius: 7, padding: "1px 10px", fontSize: 12, fontWeight: 900, whiteSpace: "nowrap" } }, "\u8a66\u5408\u7d42\u4e86")) : hi ? (React.createElement("span", { style: { background: pc, color: "#fff", borderRadius: 7, padding: "1px 10px", fontSize: 12, fontWeight: 900, whiteSpace: "nowrap" } }, hi.value != null ? `${hi.label} ${hi.value}` : hi.label)) : null),
                 React.createElement("div", { style: {
                         minHeight: 16, marginTop: 2, fontSize: 12, fontWeight: 900, color: pc, letterSpacing: 1,
                         visibility: isBreaker ? "visible" : "hidden",
                     } }, "\u25CF \u30D6\u30EC\u30A4\u30AF")));
         })),
-        bothLose ? (React.createElement("div", { style: { marginTop: 6, textAlign: "center", fontSize: 16, fontWeight: 900, color: "#fff", background: DC.hill, borderRadius: 8, padding: "2px 0" } }, "\u6642\u9593\u5207\u308C")) : matchWinner != null && (React.createElement("div", { style: { marginTop: 6, textAlign: "center", fontSize: 16, fontWeight: 900, color: "#fff", background: DC.win, borderRadius: 8, padding: "2px 0" } },
+        bothLose ? (React.createElement("div", { style: { marginTop: 6, textAlign: "center", fontSize: 16, fontWeight: 900, color: "#fff", background: DC.hill, borderRadius: 8, padding: "2px 0" } }, "\u8a66\u5408\u7d42\u4e86")) : matchWinner != null && (React.createElement("div", { style: { marginTop: 6, textAlign: "center", fontSize: 16, fontWeight: 900, color: "#fff", background: DC.win, borderRadius: 8, padding: "2px 0" } },
             "\uD83C\uDFC6 ",
             names[matchWinner],
             " \u52DD\u5229"))));
@@ -2083,16 +2033,8 @@ function MatchScreen({ setupInfo, onExit }) {
     const ruleset = (state && (state.game || state.scoring || state.format)) ? getRuleset(state) : setupRuleset;
     const [loaded, setLoaded] = useState(false);
     const [syncStatus, setSyncStatus] = useState(null);
-    const [nowTs, setNowTs] = useState(Date.now());
     const [config, setConfig] = useState({});
     useEffect(() => subscribeConfig(setConfig), []);
-    // 時間制限を設けるかどうかは運営（B1）が大会中いつでも切り替えられる共有設定。
-    // デフォルトはOFF（ファーゴレートのボールハンデで進行調整するため）
-    const timeLimitEnabled = false; // 時間制限は廃止
-    useEffect(() => {
-        const iv = setInterval(() => setNowTs(Date.now()), 1000);
-        return () => clearInterval(iv);
-    }, []);
     // 球エリア内では画面スクロール（スワイプ）を無効化し、球の操作だけ効くようにする
     const playAreaRef = useRef(null);
     useEffect(() => {
@@ -2119,7 +2061,6 @@ function MatchScreen({ setupInfo, onExit }) {
     const [dragDir, setDragDir] = useState(null); // ドラッグ中の向き（ライブ表示用）
     const [undoStack, setUndoStack] = useState([]);
     const [pendingWinner8, setPendingWinner8] = useState(null); // JCL8ボール専用：0/1=勝者を選択済み（あとは負け側の点数待ち）、null=まだ勝者未選択
-    const [toolsOpen, setToolsOpen] = useState(false); // タイマー設定（延長／降りる）の下シート。一時停止/再開は時間表示を直接タップ
     // 球のデザインセット（見た目の好み、端末ごとに保存）。準備中のものは含めず、実装済みの中だけを巡回する
     const [ballDesign, setBallDesign] = useState(() => loadBallDesign());
     const palette = paletteFor(ballDesign);
@@ -2240,18 +2181,6 @@ function MatchScreen({ setupInfo, onExit }) {
     const disp = ruleset.hillThreshold != null
         ? [tot[0], tot[1]]
         : ((phase === "play" && !hillHill) ? liveTot : [tot[0], tot[1]]);
-    // ===== 持ち時間タイマー =====
-    // deadline はタイマー開始時に確定した「時間切れ時刻」（絶対時刻）。以後はこれを基準に逆算するだけで、
-    // matchMinutes を後から変えても既に始まっている試合の残り時間は動かない
-    const deadline = state.deadline || null;
-    const paused = !!state.pauseStart;
-    // 勝敗が決まったらその時点で停止（finishedAt で固定）。一時停止中は pauseStart の時点で止めて見せる
-    const msLeft = deadline ? deadline - (state.finishedAt || (paused ? state.pauseStart : nowTs)) : null;
-    const isTimeUp = msLeft != null && msLeft <= 0;
-    const timeParts = msLeft == null ? ["--", "--"] : (() => {
-        const s = Math.max(0, Math.floor(msLeft / 1000));
-        return [String(Math.floor(s / 60)).padStart(2, "0"), String(s % 60).padStart(2, "0")];
-    })();
     // 目標達成率（確定分のみ）。100%を超えることがあるが、成績では100%を上限とする
     const rate = (i) => (rt(i) > 0 ? Math.min(1, tot[i] / rt(i)) : 0);
     // 9番以外（ラック途中で目標に到達）で決着した直後に訂正した時、
@@ -2274,15 +2203,13 @@ function MatchScreen({ setupInfo, onExit }) {
         else if (liveTot[1] >= rt(1) && rt(1) > 0)
             matchWinner = 1;
     }
-    // 時間切れ後は、今やっているラックが最終ラック。
-    // そのラックが終わってもどちらも目標に届かなければ両者負け（それぞれ達成率で評価される）
-    const bothLose = matchWinner == null && isTimeUp && phase === "done";
-    const isFinalRack = isTimeUp && matchWinner == null && !bothLose;
+    // 両者負けは旧データ（時間制限があった頃の試合）の表示互換のためだけに読む
+    const bothLose = !!state.bothLose && matchWinner == null;
     // 試合が決まった時点で所要時間を記録（画面には出さない）。訂正で決着が戻ったら記録も消す
     useEffect(() => {
         if (!loaded)
             return;
-        if ((matchWinner != null || bothLose) && !state.finishedAt) {
+        if (matchWinner != null && !state.finishedAt) {
             const fin = Date.now();
             // 9番を落とす前に目標点へ到達して決着した場合、その時点で台上にある球はまだ tot に入っていない。
             // ここで確定させておかないと、本部（B1）や観戦画面（B3）が「試合中」のままになる
@@ -2298,24 +2225,13 @@ function MatchScreen({ setupInfo, onExit }) {
                 finishedAt: fin,
                 elapsedMs: s.startedAt ? fin - s.startedAt : null,
                 winner: matchWinner,
-                bothLose,
+                bothLose: false,
             }));
         }
         else if (matchWinner == null && !bothLose && state.finishedAt) {
             applyLocal((s) => ({ ...s, finishedAt: null, elapsedMs: null, winner: null, bothLose: false }));
         }
     }, [matchWinner, bothLose, loaded, state.finishedAt]);
-    // 勝敗が決まった瞬間に紙吹雪。訂正で決着が戻ったら、また勝った時に出せるようにリセットする
-    const confettiFiredRef = useRef(false);
-    useEffect(() => {
-        if (matchWinner != null && !confettiFiredRef.current) {
-            confettiFiredRef.current = true;
-            fireConfetti(true);
-        }
-        else if (matchWinner == null) {
-            confettiFiredRef.current = false;
-        }
-    }, [matchWinner]);
     const pushUndo = () => setUndoStack((s) => [...s.slice(-19), state]);
     // 台上の球を直して目標に届かなくなったら、ふつうの判定に戻す
     useEffect(() => {
@@ -2434,7 +2350,7 @@ function MatchScreen({ setupInfo, onExit }) {
         pushUndo();
         applyLocal((s) => {
             const now = Date.now();
-            return { ...s, tot: [0, 0], rack: 1, brk: 0, balls: mkBalls(ruleset.ballCount), phase: "play", lastResult: null, hist: [], startedAt: now, deadline: timeLimitEnabled ? now + matchDurationMs(s) : null, finishedAt: null, elapsedMs: null, winner: null, bothLose: false };
+            return { ...s, tot: [0, 0], rack: 1, brk: 0, balls: mkBalls(ruleset.ballCount), phase: "play", lastResult: null, hist: [], startedAt: now, deadline: null, finishedAt: null, elapsedMs: null, winner: null, bothLose: false };
         });
     };
     const backToSetup = () => {
@@ -2444,29 +2360,12 @@ function MatchScreen({ setupInfo, onExit }) {
         else
             window.location.reload();
     };
-    // 一時停止／再開。停止中はタイマー表示をその時点で凍結し、再開時に停止していた分だけ締切を後ろへずらす
-    const togglePause = () => {
-        applyLocal((s) => {
-            if (s.pauseStart) {
-                const pausedMs = Date.now() - s.pauseStart;
-                return { ...s, deadline: (s.deadline || Date.now()) + pausedMs, pauseStart: null };
-            }
-            return { ...s, pauseStart: Date.now() };
-        });
-    };
-    // 持ち時間を延長する。一時停止中でも押せる（延長してから再開できる）
-    const addTime = (min) => {
-        pushUndo();
-        applyLocal((s) => ({ ...s, deadline: (s.deadline || Date.now()) + min * 60000 }));
-    };
     // スコアラーを降りる。試合そのものは終わらせず、対戦表から選び直す画面に戻る。
     // 担当者が誰も居ない状態に戻すため、referee を空にしておく（B1側の担当表示も更新される）
     const stepDown = () => {
         if (!window.confirm("スコアラーを降ります。試合はまだ終わっていません。\nよろしいですか？"))
             return;
-        fireConfetti();
         applyLocal((s) => ({ ...s, referee: null }));
-        setToolsOpen(false);
         backToSetup();
     };
     const swapBreak = () => {
@@ -2478,13 +2377,13 @@ function MatchScreen({ setupInfo, onExit }) {
         }
     };
     // バンキング勝者を選んだ瞬間に試合開始を確定する（＝B1へ「試合中」を通知するトリガー）。
-    // 既に他端末で開始済みなら startedAt/deadline は変更しない
+    // 既に他端末で開始済みなら startedAt は変更しない
     const chooseBreak = (i) => {
         applyLocal((s) => {
             if (s.startedAt)
                 return { ...s, brk: i, phase: "play" };
             const now = Date.now();
-            return { ...s, brk: i, phase: "play", startedAt: now, deadline: timeLimitEnabled ? now + matchDurationMs(s) : null };
+            return { ...s, brk: i, phase: "play", startedAt: now, deadline: null };
         });
     };
     const onPress = useCallback((n, isPressed) => { setPressed(isPressed ? n : null); }, []);
@@ -2666,11 +2565,7 @@ function MatchScreen({ setupInfo, onExit }) {
                 React.createElement("b", { style: { color: C.blue } }, rt(0)),
                 " \u5BFE ",
                 React.createElement("b", { style: { color: C.red } }, rt(1))),
-            React.createElement("div", { style: { fontSize: 13, color: C.sub, marginBottom: 16 } }, timeLimitEnabled ? (React.createElement(React.Fragment, null,
-                "\u6301\u3061\u6642\u9593 ",
-                React.createElement("b", { style: { fontSize: 20, color: TEST_SEC ? C.minus : C.ink } }, TEST_SEC ? `${TEST_SEC}秒` : `${state.matchMinutes || DEFAULT_MATCH_MINUTES}分`),
-                "\uFF08\u5148\u653B\u3092\u9078\u3093\u3060\u6642\u70B9\u304B\u3089\u8A08\u6E2C\u958B\u59CB\uFF09",
-                TEST_SEC ? React.createElement("span", { style: { color: C.minus, fontWeight: 800 } }, "\u3000\u203B\u52D5\u4F5C\u78BA\u8A8D\u30E2\u30FC\u30C9") : null)) : (React.createElement(React.Fragment, null, "\u6642\u9593\u5236\u9650\u306A\u3057\uFF08\u9032\u884C\u304C\u5927\u304D\u304F\u9045\u308C\u305F\u5834\u5408\u306F\u3001\u904B\u55B6\u306E\u5224\u65AD\u3067\u9014\u4E2D\u304B\u3089\u6642\u9593\u5236\u9650\u3092\u8A2D\u5B9A\u3067\u304D\u307E\u3059\uFF09"))),
+            React.createElement("div", { style: { fontSize: 13, color: C.sub, marginBottom: 16 } }, "\u6642\u9593\u5236\u9650\u306A\u3057"),
             React.createElement("div", { style: { fontSize: 12.5, color: C.sub, lineHeight: 1.7 } }, "\u3082\u30461\u53F0\u3067\u540C\u3058\u8A66\u5408\u3092\u958B\u304F\u3068\u304D\u306F\u3001\u305D\u306E\u7AEF\u672B\u306E\u300C\u5BFE\u6226\u8868\u300D\u304B\u3089\u540C\u3058\u30AB\u30FC\u30C9\u3092\u62BC\u3057\u3066\u304F\u3060\u3055\u3044"),
             syncStatus && !syncStatus.ok && React.createElement("div", { style: { marginTop: 10, fontSize: 12, color: C.minus } },
                 "\u2717 \u540C\u671F\u30A8\u30E9\u30FC: ",
@@ -2681,23 +2576,7 @@ function MatchScreen({ setupInfo, onExit }) {
         React.createElement("div", { style: { position: "relative", display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 } },
             React.createElement("span", { style: { width: 90 } },
                 React.createElement(ScorerMenuButton, { format: setupInfo.format, onStepDown: stepDown, ballDesign: ballDesign, onSetBallDesign: updateBallDesign })),
-            React.createElement("div", { onClick: () => { if (timeLimitEnabled && matchWinner == null && !bothLose)
-                    togglePause(); }, style: {
-                    position: "absolute", left: "50%", transform: "translateX(-50%)",
-                    display: "flex", alignItems: "center", cursor: timeLimitEnabled && matchWinner == null && !bothLose ? "pointer" : "default",
-                    fontSize: 17, fontWeight: 800, fontVariantNumeric: "tabular-nums",
-                    color: matchWinner != null ? C.sub : paused ? C.hill : isTimeUp ? C.minus : msLeft != null && msLeft < 5 * 60 * 1000 ? C.hill : C.ink,
-                } }, !timeLimitEnabled ? null : matchWinner == null && isTimeUp ? (React.createElement("span", null, "\u6642\u9593\u5207\u308C")) : (React.createElement(React.Fragment, null,
-                React.createElement("span", { style: { marginRight: 4, fontSize: 14, visibility: paused ? "visible" : "hidden" } }, "\u23F8"),
-                React.createElement("span", { style: { width: 26, textAlign: "right" } }, timeParts[0]),
-                React.createElement("span", { style: { width: 8, textAlign: "center" } }, ":"),
-                React.createElement("span", { style: { width: 26, textAlign: "left" } }, timeParts[1])))),
             React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 6 } },
-                timeLimitEnabled && matchWinner == null && !bothLose && (React.createElement("button", { onClick: () => setToolsOpen(true), style: {
-                        background: paused ? C.hillBg : "#fff", border: `1px solid ${paused ? C.hill : C.line}`,
-                        borderRadius: 8, padding: "3px 8px", fontSize: 12, fontWeight: 800,
-                        color: paused ? C.hill : C.sub, cursor: "pointer", fontFamily: FONT, whiteSpace: "nowrap",
-                    } }, paused ? "⏸ 停止中" : "⏱ タイマー設定")),
                 React.createElement("span", { style: { fontSize: 12.5, color: C.sub } },
                     "T",
                     table,
@@ -2705,31 +2584,6 @@ function MatchScreen({ setupInfo, onExit }) {
                     rack,
                     " \u30E9\u30C3\u30AF ",
                     syncStatus && !syncStatus.ok ? "（同期エラー）" : ""))),
-        toolsOpen && (React.createElement("div", { onClick: () => setToolsOpen(false), style: { position: "fixed", inset: 0, background: "rgba(0,0,0,0.55)", zIndex: 2000, display: "flex", alignItems: "flex-end" } },
-            React.createElement("div", { onClick: (e) => e.stopPropagation(), style: {
-                    background: "#fff", width: "100%", maxWidth: 480, margin: "0 auto", boxSizing: "border-box",
-                    borderRadius: "18px 18px 0 0", padding: "16px 18px calc(18px + env(safe-area-inset-bottom, 0px))",
-                } },
-                React.createElement("div", { style: { width: 40, height: 4, background: C.line, borderRadius: 2, margin: "0 auto 14px" } }),
-                React.createElement("div", { style: { fontSize: 16, fontWeight: 900, textAlign: "center", marginBottom: 4 } }, "タイマー設定"),
-                timeLimitEnabled && (React.createElement(React.Fragment, null,
-                    React.createElement("div", { style: { fontSize: 12.5, color: C.sub, textAlign: "center", marginBottom: 14 } },
-                        "\u6642\u9593\u306E\u8868\u793A\u3092\u30BF\u30C3\u30D7\u3059\u308B\u3068\u4E00\u6642\u505C\u6B62\u30FB\u518D\u958B\u3067\u304D\u307E\u3059\uFF08",
-                        paused ? "現在：一時停止中" : "現在：動作中",
-                        "\uFF09"),
-                    React.createElement("div", { style: { fontSize: 13, fontWeight: 700, color: C.sub, textAlign: "center", marginBottom: 8 } }, "\u6301\u3061\u6642\u9593\u3092\u5EF6\u9577"),
-                    React.createElement("div", { style: { display: "flex", gap: 8, marginBottom: 16 } }, [1, 3, 5].map((min) => (React.createElement("button", { key: min, onClick: () => addTime(min), style: {
-                            flex: 1, background: "#fff", border: `1.5px solid ${C.blue}`, color: C.blue, borderRadius: 10,
-                            padding: "11px 0", fontSize: 14.5, fontWeight: 800, cursor: "pointer", fontFamily: FONT,
-                        } },
-                        "+",
-                        min,
-                        "\u5206")))))),
-                React.createElement("button", { onClick: () => setToolsOpen(false), style: {
-                        width: "100%", background: C.zone, border: `1px solid ${C.line}`, borderRadius: 12,
-                        padding: "12px 0", fontSize: 14, fontWeight: 700, color: C.ink, cursor: "pointer", fontFamily: FONT,
-                    } }, "\u9589\u3058\u308B")))),
-        isFinalRack && (React.createElement("div", { style: { background: C.hillBg, border: `1.5px solid ${C.hill}`, color: C.hill, borderRadius: 10, padding: "6px 10px", textAlign: "center", fontSize: 13.5, fontWeight: 800, marginBottom: 6 } }, "\u6642\u9593\u5207\u308C\uFF1A\u3053\u306E\u30E9\u30C3\u30AF\u304C\u6700\u7D42\u30E9\u30C3\u30AF\uFF08\u5C4A\u304B\u306A\u3051\u308C\u3070\u4E21\u8005\u8CA0\u3051\uFF09")),
         React.createElement("div", { ref: scoreAreaRef, style: { display: "flex", gap: 8, marginBottom: 6, touchAction: "none" } }, [0, 1].map((i) => {
             const pc = PC[i];
             const hi = hillInfoLocal(i);
@@ -2771,7 +2625,7 @@ function MatchScreen({ setupInfo, onExit }) {
             "\u756A\u3092\u843D\u3068\u3057\u305F\u65B9\u304C\u52DD\u3061")),
         matchWinner != null || bothLose ? (React.createElement("div", { style: { marginBottom: 6 } },
             bothLose ? (React.createElement("div", { style: { background: C.hillBg, border: `1.5px solid ${C.hill}`, color: C.hill, borderRadius: 12, padding: "8px 10px", textAlign: "center" } },
-                React.createElement("div", { style: { fontSize: 17.5, fontWeight: 800 } }, "\u6642\u9593\u5207\u308C"),
+                React.createElement("div", { style: { fontSize: 17.5, fontWeight: 800 } }, "\u8a66\u5408\u7d42\u4e86"),
                 React.createElement("div", { style: { fontSize: 13.5, marginTop: 2, color: C.ink, fontWeight: 700 } },
                     disp[0],
                     " \uFF0D ",

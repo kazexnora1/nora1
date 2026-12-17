@@ -134,7 +134,7 @@ function computeRace(R1, R2, lenPct) {
 
 const FONT = "system-ui,-apple-system,'Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif";
 // 更新のたびに0.001ずつ増やす。設定タブの一番下に表示
-const APP_VERSION = "1.320";
+const APP_VERSION = "1.321";
 const BUILD_TIME = "2026-10-04 テーブル移動時に raceTo（目標点）が失われるバグを修正箇所を、B2と同じ「場所ごとに個別で読む」方式へ全面的に変更（参加者リスト・タイムライン・プレイヤータブ・PC戦績タブ・接続確認、計5箇所）。ルート直下だけ権限が違う設定でも影響を受けないようにした";
 
 
@@ -844,7 +844,7 @@ function saveSettings(patch) {
   // 時間割に関わる値だけは共有側にも書いておく。
   // 選手用アプリ（B2）の予定表が、開始見込み時刻の計算に使う
   const share = {};
-  ["startH", "startM", "endH", "endM", "changeoverMin", "per100Min", "setBaseMinutes", "tournamentName", "liveUrl", "format", "timeLimitEnabled",
+  ["startH", "startM", "endH", "endM", "changeoverMin", "per100Min", "setBaseMinutes", "tournamentName", "liveUrl", "format",
    "game", "scoring", "breakMode"].forEach((k) => {
     if (patch[k] !== undefined && patch[k] !== null) share[k] = String(patch[k]);
   });
@@ -1817,15 +1817,15 @@ function TimelineSlotCard({
     return () => clearInterval(iv);
   }, [st]);
   const scoreProgress = m && rt[0] > 0 && rt[1] > 0 ? Math.max(tot[0] / rt[0], tot[1] / rt[1]) : 0;
+  // 時間の進み具合は持ち時間（目安）に対する経過で見る。時間制限ではない
   let timeProgress = 0;
-  if (m && m.startedAt && m.deadline && !m.finishedAt) {
-    const totalMs = m.deadline - m.startedAt;
-    const remainMs = m.deadline - Date.now();
-    timeProgress = totalMs > 0 ? Math.min(1, Math.max(0, 1 - remainMs / totalMs)) : 1;
+  if (m && m.startedAt && !m.finishedAt) {
+    const totalMs = (m.matchMinutes || 30) * 60000;
+    timeProgress = Math.min(1, Math.max(0, (Date.now() - m.startedAt) / totalMs));
   }
   const finishProgress = Math.max(scoreProgress, timeProgress);
-  const remainMin = m && m.deadline ? Math.max(0, (m.deadline - Date.now()) / 60000) : null;
-  // 片方でもヒル（目標まで14点以内）、または残り3分を切ったら「そろそろ終わる」の赤にする
+  const remainMin = m && m.startedAt && !m.finishedAt ? Math.max(0, (m.matchMinutes || 30) - (Date.now() - m.startedAt) / 60000) : null;
+  // 片方でもヒル（目標まで14点以内）、または目安の残り3分を切ったら「そろそろ終わる」の赤にする
   const oneHill = m && rt[0] > 0 && rt[1] > 0 && ((rt[0] - tot[0] <= 14) || (rt[1] - tot[1] <= 14));
   const urgent = oneHill || (remainMin != null && remainMin <= 3);
   const finishColor = urgent ? C.minus : finishProgress > 0.6 ? C.hill : C.win;
@@ -2005,12 +2005,12 @@ function TimelineSlotCard({
     setSaving(false);
   };
   // 勝者を決めてその場で終了にする。点数が目標に届いていなくても、この指定が優先される
-  const finishAs = async (winner, bothLose) => {
+  const finishAs = async (winner) => {
     setSaving(true);
     try {
       await saveMatchHistory(m.id, m, "終了にする前");
       await dbUpdate("matches/" + m.id, {
-        winner, bothLose: !!bothLose, finishedAt: Date.now(), reopened: false,
+        winner, bothLose: false, finishedAt: Date.now(), reopened: false,
         version: (m.version || 1) + 1, updatedAt: Date.now(),
       });
       setMenu(null);
@@ -2357,8 +2357,8 @@ function TimelineSlotCard({
             {menu === "finish" && m && (
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 <div style={{ fontSize: 13.5, color: C.sub, textAlign: "center", marginBottom: 2 }}>結果を選ぶと、その時点で試合終了になります</div>
-                <button onClick={() => finishAs(0, false)} disabled={saving} style={{ ...menuBtn, borderColor: C.blue, color: C.blue }}>🏆 {names[0]} の勝ちで終了</button>
-                <button onClick={() => finishAs(1, false)} disabled={saving} style={{ ...menuBtn, borderColor: C.red, color: C.red }}>🏆 {names[1]} の勝ちで終了</button>
+                <button onClick={() => finishAs(0)} disabled={saving} style={{ ...menuBtn, borderColor: C.blue, color: C.blue }}>🏆 {names[0]} の勝ちで終了</button>
+                <button onClick={() => finishAs(1)} disabled={saving} style={{ ...menuBtn, borderColor: C.red, color: C.red }}>🏆 {names[1]} の勝ちで終了</button>
                 <button onClick={() => setMenu("edit")} style={{ ...menuBtn, background: C.zone, fontWeight: 700 }}>もどる</button>
               </div>
             )}
@@ -3342,7 +3342,7 @@ function BracketTab({ roster: rosterProp, format, prelimMode, finalMode, bracket
       const names = bad.map((m) => `T${m.table}　${(m.names || [])[0]} 対 ${(m.names || [])[1]}`).join("\n");
       setMsg({
         ok: false,
-        text: `勝者が確定していない試合があります（おそらく「時間切れ・両者とも届かず」で終了しているため）。\n` +
+        text: `勝者が確定していない試合があります。\n` +
           `${names}\n該当のカードを開き、「終了を取り消す」→改めて「この試合を終了にする」から、どちらかの勝ちを選び直してください。`,
       });
       return;
@@ -4058,7 +4058,6 @@ function SettingsTab({ roster, setRoster, onRefresh, loaded, loadError, deviceMo
   const updateSpec = (patch) => setSpec(saveSpec({ ...spec, ...patch }));
   const [pairMatch, setPairMatch] = useState(() => loadSettings().pairMatch === true);
   const togglePairMatch = () => { const next = !pairMatch; setPairMatch(next); saveSettings({ pairMatch: next }); };
-  const timeLimitEnabled = false; // 時間制限は廃止（設定から削除）
   // 試合の骨組み：予選の組み方（排他）と決勝の進出方式
   const [prelimMode, setPrelimMode] = useState(() => loadPrelimMode());
   const [finalMode, setFinalMode] = useState(() => loadFinalMode());
@@ -4423,7 +4422,7 @@ function RulesPanel({ format }) {
             JCLとあずき杯／モスカップでそれぞれ別に保存されるので、フォーマットを切り替えるとここの表示も自動で入れ替わります
           </div>
           <textarea value={text == null ? "" : text} onChange={(e) => update(e.target.value)} rows={10}
-            placeholder={"例：\n・9番を落とした側がそのラック＋14点\n・持ち時間30分、時間切れの時は最終ラック\n・遅刻は10分まで、それ以降は不戦敗"}
+            placeholder={"例：\n・9番を落とした側がそのラック＋14点\n・試合の長さの目安は30分\n・遅刻は10分まで、それ以降は不戦敗"}
             style={{
               width: "100%", boxSizing: "border-box", background: "#fff", border: `1px solid ${C.line}`,
               borderRadius: 10, color: C.ink, fontSize: 16, lineHeight: 1.8, padding: "12px",
@@ -6963,13 +6962,10 @@ const getRuleset = (fmt) => (typeof fmt === "object" && fmt ? displayRuleset(fmt
 const SHOW_RACKS = 5;
 
 function LiveTablePanel({ tableNum, m }) {
-  const [nowTs, setNowTs] = useState(Date.now());
   const [openHist, setOpenHist] = useState(false);
   const [flashing, setFlashing] = useState(false);
   const lastLiveRef = useRef(null);
   const flashTimerRef = useRef(null);
-
-  useEffect(() => { const iv = setInterval(() => setNowTs(Date.now()), 1000); return () => clearInterval(iv); }, []);
 
   const balls = (m && m.balls) || [];
   const live = [
@@ -7047,24 +7043,15 @@ function LiveTablePanel({ tableNum, m }) {
     return toHill > 0 ? { t: `あと${toHill}でヒル` } : { t: `あと${rem}で勝ち` };
   };
 
-  // 残り時間。deadline（絶対時刻）から逆算し、決着したらその時点で止める
-  // ※「⏰◯分」の事前表示（試合開始前・バンキング中）は、JCLレートハンデの持ち時間だからこそ意味がある数字。
-  //   それ以外の得点方式では試合の長さは目標点／先取数で決まるので、紛らわしいこの事前表示だけは出さない
-  //   （時間切れの実カウントダウン自体は、時間制限が有効なら方式に関係なく従来通り出す）
+  // 持ち時間は所要時間の目安としてだけ出す（時間制限はない）。
+  // ※「⏰◯分」はJCLレートハンデの持ち時間だからこそ意味がある数字。
+  //   それ以外の得点方式では試合の長さは目標点／先取数で決まるので出さない
   const clockJsx = (() => {
-    const showPreLabel = matchScoring(m) === "jcl";
-    if (m.pending) return showPreLabel ? <span style={{ fontSize: 14.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" }}>⏰ {m.matchMinutes || 30}分</span> : null;
+    if (matchScoring(m) !== "jcl") return null;
     if (m.phase === "banking") {
-      return showPreLabel ? <span style={{ fontSize: 14.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" }}>⏰ 持ち時間 {m.matchMinutes || 30}分</span> : null;
+      return <span style={{ fontSize: 14.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" }}>⏰ 持ち時間 {m.matchMinutes || 30}分</span>;
     }
-    return null; // 時間制限は廃止（残り時間は表示しない）
-    if (!m.deadline) return null;
-    const left = m.deadline - (m.finishedAt || nowTs);
-    if (left <= 0) return <span style={{ fontSize: 15, fontWeight: 900, color: C.minus, whiteSpace: "nowrap" }}>⏰ 時間切れ</span>;
-    const sec = Math.floor(left / 1000);
-    const txt = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-    const col = finished ? C.sub : left < 5 * 60 * 1000 ? C.hill : C.ink;
-    return <span style={{ fontSize: 15, fontWeight: 900, color: col, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>⏰ {txt}</span>;
+    return <span style={{ fontSize: 14.5, fontWeight: 900, color: C.sub, whiteSpace: "nowrap" }}>⏰ {m.matchMinutes || 30}分</span>;
   })();
 
   const stateTxt = m.pending ? "勝者待ち" : m.phase === "banking" ? "バンキング中" : finished ? "試合終了" : "";
@@ -7182,9 +7169,7 @@ function LiveTablePanel({ tableNum, m }) {
         {histJsx}
         {card(1)}
       </div>
-      {false ? (
-        <div style={{ marginTop: 8, textAlign: "center", fontSize: 16.5, fontWeight: 900, color: "#fff", background: C.hill, borderRadius: 8, padding: "3px 0" }}>時間切れ</div>
-      ) : winner != null ? (
+      {winner != null ? (
         <div style={{ marginTop: 8, textAlign: "center", fontSize: 16.5, fontWeight: 900, color: "#fff", background: C.win, borderRadius: 8, padding: "3px 0" }}>🏆 {names[winner]} 勝利</div>
       ) : null}
     </div>
